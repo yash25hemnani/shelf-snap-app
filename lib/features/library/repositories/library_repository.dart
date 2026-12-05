@@ -1,15 +1,50 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shelf_snap/features/library/models/book_model.dart';
 import 'package:shelf_snap/features/library/models/join_request.dart';
 import 'package:shelf_snap/features/library/models/library_model.dart';
 import 'package:shelf_snap/features/library/models/library_report.dart';
+import 'package:shelf_snap/features/library/services/genre_tagging_service.dart';
 
 class LibraryRepository {
+  LibraryRepository({GenreTaggingService? genreTagger})
+    : _genreTagger = genreTagger ?? GenreTaggingService();
+
   final _db = FirebaseFirestore.instance;
+  final GenreTaggingService _genreTagger;
 
   // Create a library, returning its generated id
   DocumentReference<Map<String, dynamic>> _handleDoc(String handle) =>
       _db.collection('libraryHandles').doc(handle);
+
+  // Writes genres onto books addBooks just saved. Runs after the save, not
+  // awaited, so adding stays fast; if it fails the books just stay untagged
+  // until the backfill.
+  Future<void> _tagGenres(
+    List<(DocumentReference<Map<String, dynamic>>, BookModel)> added,
+  ) async {
+    if (added.isEmpty) return;
+    try {
+      final genres = await _genreTagger.tagGenres([
+        for (final (_, book) in added) book,
+      ]);
+
+      final batch = _db.batch();
+      var writes = 0;
+      for (var i = 0; i < added.length; i++) {
+        if (genres[i].isEmpty) continue;
+        batch.update(added[i].$1, {
+          'genres': genres[i].map((g) => g.name).toList(),
+        });
+        writes++;
+      }
+      if (writes > 0) await batch.commit();
+    } catch (e) {
+      debugPrint('Genre tagging failed: $e');
+    }
+  }
 
   // Creates the library, and reserves its handle in the same batch so two
   // libraries can't end up with one web address
@@ -180,6 +215,7 @@ class LibraryRepository {
 
   // Adds books to a library. A book already there, or repeated in this list,
   // becomes one more copy. Returns how many were new and how many were copies.
+  // New books without genres get them from the API once the save is done.
   Future<({int added, int copies})> addBooks(
     String libraryId,
     List<BookModel> books,
@@ -191,6 +227,7 @@ class LibraryRepository {
     // Books created earlier in this call, by the same key findBookInLibrary
     // matches on, since the database doesn't have them yet
     final created = <String, DocumentReference<Map<String, dynamic>>>{};
+    final untagged = <(DocumentReference<Map<String, dynamic>>, BookModel)>[];
     var added = 0;
     var copies = 0;
 
@@ -209,6 +246,11 @@ class LibraryRepository {
       final bookRef = libraryRef.collection('books').doc();
       batch.set(bookRef, book.copyWith(addedAt: now).toMap());
       if (key != null) created[key] = bookRef;
+      // Books from Discover already have genres; an unknown title has
+      // nothing for the model to go on
+      if (book.genres.isEmpty && book.title != BookModel.unknownTitle) {
+        untagged.add((bookRef, book));
+      }
       added++;
     }
 
@@ -220,6 +262,7 @@ class LibraryRepository {
     });
 
     await batch.commit();
+    unawaited(_tagGenres(untagged));
     return (added: added, copies: copies);
   }
 

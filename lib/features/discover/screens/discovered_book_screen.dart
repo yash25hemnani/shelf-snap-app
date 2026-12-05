@@ -347,7 +347,11 @@ class _DiscoveredBookScreenState extends ConsumerState<DiscoveredBookScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: () => SaveToLibrarySheet.show(context, book: book),
+                  // Carries Discover's genres, so saving costs no model call
+                  onPressed: () => SaveToLibrarySheet.show(
+                    context,
+                    book: book.copyWith(genres: item.genres),
+                  ),
                   icon: const Icon(Icons.add),
                   label: const Text('Add to library'),
                 ),

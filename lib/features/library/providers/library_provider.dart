@@ -6,10 +6,16 @@ import 'package:shelf_snap/features/library/repositories/library_repository.dart
 import 'package:shelf_snap/features/library/models/library_model.dart';
 import 'package:shelf_snap/features/library/models/book_model.dart';
 import 'package:shelf_snap/features/library/models/join_request.dart';
+import 'package:shelf_snap/features/library/services/genre_tagging_service.dart';
 import 'package:shelf_snap/features/profile/models/user_model.dart';
 import 'package:shelf_snap/features/profile/providers/user_provider.dart';
 
-final libraryRepositoryProvider = Provider((ref) => LibraryRepository());
+final genreTaggingServiceProvider = Provider((ref) => GenreTaggingService());
+
+final libraryRepositoryProvider = Provider(
+  (ref) =>
+      LibraryRepository(genreTagger: ref.read(genreTaggingServiceProvider)),
+);
 
 // Library picked most recently in a save sheet; resets when the user changes
 final lastLibraryIdProvider = StateProvider<String?>((ref) {
