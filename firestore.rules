@@ -244,13 +244,16 @@ service cloud.firestore {
           || (isOpen(libraryData(libId))
               && resource.data.visibility == 'public'));
 
-        // Copies on loan can never be more than the copies owned
+        // Copies on loan can never be more than the copies owned. Genres
+        // are our fixed tags, at most 2 (the API picks them after a save).
         allow create, update: if signedIn()
           && isEditorOf(libraryData(libId))
           && request.resource.data.get('visibility', 'public') in ['public', 'private']
           && request.resource.data.get('lentCount', 0) >= 0
           && request.resource.data.get('lentCount', 0)
-               <= request.resource.data.get('noOfCopies', 1);
+               <= request.resource.data.get('noOfCopies', 1)
+          && request.resource.data.get('genres', []) is list
+          && request.resource.data.get('genres', []).size() <= 2;
 
         // A lent book can't be deleted, except by the owner (library delete),
         // or when its only copy is lost (markLost). Rules can't see the loan
@@ -352,6 +355,14 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && isOpen(libraryData(request.resource.data.libraryId))
         && libraryData(request.resource.data.libraryId).ownerId != uid();
+    }
+
+    // ---------- Book genres ----------
+    // Genres per book by readingKey, shared by everyone. Only the API reads
+    // and writes these (the admin SDK skips rules), so nobody can tag a
+    // book wrongly for everyone else.
+    match /bookGenres/{readingKey} {
+      allow read, write: if false;
     }
 
     // ---------- Invites ----------
