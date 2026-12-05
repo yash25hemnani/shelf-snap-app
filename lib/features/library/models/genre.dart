@@ -27,6 +27,7 @@ enum Genre {
   ),
   classics('Classics', 'classics', Icons.account_balance_rounded),
   youngAdult('Young Adult', 'young adult fiction', Icons.school_rounded),
+  children('Children', 'juvenile fiction', Icons.child_care_rounded),
   lgbtq('LGBTQ+', 'lgbtq', Icons.diversity_3_rounded),
   erotica('Erotica', 'erotica', Icons.local_fire_department_rounded),
   smut('Smut', 'smut', Icons.whatshot_rounded),
