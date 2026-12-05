@@ -7,7 +7,7 @@ import 'package:shelf_snap/features/library/models/genre.dart';
 // one doc instead of adding another.
 class DiscoveredBookModel {
   // The model returns at most this many genres per book
-  static const maxGenres = 2;
+  static const maxGenres = Genre.maxPerBook;
 
   // Rules cap the places list here; a book seen in more places than this
   // would make the whole scan's save fail
@@ -38,11 +38,6 @@ class DiscoveredBookModel {
     this.places = const [],
   });
 
-  static List<Genre> _parseGenres(Object? raw) => [
-    for (final name in (raw as List?)?.whereType<String>() ?? const <String>[])
-      ?Genre.values.asNameMap()[name],
-  ];
-
   // One book from /discover. Null when it has no readingKey (no title or
   // author), since it couldn't be saved or matched again.
   static DiscoveredBookModel? fromApi(Map<String, dynamic> json) {
@@ -53,7 +48,7 @@ class DiscoveredBookModel {
     return DiscoveredBookModel(
       id: readingKey,
       book: book,
-      genres: _parseGenres(json['genres']),
+      genres: Genre.listFrom(json['genres']),
       score: (json['score'] as num?)?.toDouble() ?? 0,
     );
   }
@@ -63,7 +58,7 @@ class DiscoveredBookModel {
     return DiscoveredBookModel(
       id: id,
       book: BookModel.fromApi(map),
-      genres: _parseGenres(map['genres']),
+      genres: Genre.listFrom(map['genres']),
       score: (map['score'] as num?)?.toDouble() ?? 0,
       seenCount: (map['seenCount'] as num?)?.toInt() ?? 1,
       lastSeenAt: (map['lastSeenAt'] as Timestamp?)?.toDate(),

@@ -46,4 +46,13 @@ enum Genre {
   final IconData icon;
 
   const Genre(this.label, this.subject, this.icon);
+
+  /// A book has at most this many genres; the API and the rules both cap it
+  static const maxPerBook = 2;
+
+  /// Stored enum names to genres, skipping names this version doesn't know
+  static List<Genre> listFrom(Object? raw) => [
+    for (final name in (raw as List?)?.whereType<String>() ?? const <String>[])
+      ?Genre.values.asNameMap()[name],
+  ];
 }

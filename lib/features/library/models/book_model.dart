@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:diacritic/diacritic.dart';
+import 'package:shelf_snap/features/library/models/genre.dart';
 
 /// Which provider the book details came from; manual = typed in by hand.
 enum BookSource { google, openlibrary, manual }
@@ -29,6 +30,9 @@ class BookModel {
   final List<String> authors;
   final String? description;
   final List<String> categories;
+  // From our fixed list, set by the API after the book is saved; empty until
+  // then, or when the model didn't know the book
+  final List<Genre> genres;
 
   // The edition.
   final String? publisher;
@@ -63,6 +67,7 @@ class BookModel {
     this.authors = const [],
     this.description,
     this.categories = const [],
+    this.genres = const [],
     this.publisher,
     this.publishedDate,
     this.pageCount,
@@ -84,6 +89,7 @@ class BookModel {
     authors: (json['authors'] as List?)?.cast<String>() ?? const [],
     description: json['description'] as String?,
     categories: (json['categories'] as List?)?.cast<String>() ?? const [],
+    genres: Genre.listFrom(json['genres']),
     publisher: json['publisher'] as String?,
     publishedDate: json['publishedDate'] as String?,
     pageCount: (json['pageCount'] as num?)?.toInt(),
@@ -118,6 +124,7 @@ class BookModel {
     'authors': authors,
     'description': description,
     'categories': categories,
+    'genres': genres.map((g) => g.name).toList(),
     'publisher': publisher,
     'publishedDate': publishedDate,
     'pageCount': pageCount,
@@ -139,6 +146,7 @@ class BookModel {
     DateTime? addedAt,
     int? noOfCopies,
     int? lentCount,
+    List<Genre>? genres,
     String? acquisition,
     String? originalLanguage,
     BookVisibility? visibility,
@@ -156,6 +164,7 @@ class BookModel {
     authors: authors,
     description: description,
     categories: categories,
+    genres: genres ?? this.genres,
     publisher: publisher,
     publishedDate: publishedDate,
     pageCount: pageCount,
