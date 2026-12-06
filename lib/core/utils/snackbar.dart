@@ -13,6 +13,20 @@ extension SnackBarMessenger on ScaffoldMessengerState {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  // With an Undo button. Snackbars with an action stay until dismissed by
+  // default; this one still times out like the others.
+  void showUndo(String message, {required VoidCallback onUndo}) {
+    this
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          persist: false,
+          action: SnackBarAction(label: 'Undo', onPressed: onUndo),
+        ),
+      );
+  }
+
   void showError(String message) {
     this
       ..hideCurrentSnackBar()

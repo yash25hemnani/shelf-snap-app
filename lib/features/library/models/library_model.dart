@@ -27,6 +27,11 @@ class LibraryModel {
   // Set by an admin after a report: the library stays private until they
   // clear it. Read-only here; rules reject any change from the app.
   final bool adminLocked;
+  // The owner sells books from this library: books get a price, and a sold
+  // book leaves the public page. Turning it off keeps prices and sales.
+  final bool selling;
+  final int soldCount; // copies sold, all time
+  final int soldTotal; // whole rupees, sum of the sold prices
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -45,6 +50,9 @@ class LibraryModel {
     this.access = LibraryAccess.private,
     this.handle,
     this.adminLocked = false,
+    this.selling = false,
+    this.soldCount = 0,
+    this.soldTotal = 0,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -62,6 +70,9 @@ class LibraryModel {
     'banner': banner,
     'access': access.name,
     'handle': handle,
+    'selling': selling,
+    'soldCount': soldCount,
+    'soldTotal': soldTotal,
     'createdAt': Timestamp.fromDate(createdAt),
     'updatedAt': Timestamp.fromDate(updatedAt),
   };
@@ -89,6 +100,9 @@ class LibraryModel {
           LibraryAccess.private,
       handle: map['handle'],
       adminLocked: map['adminLocked'] == true,
+      selling: map['selling'] == true,
+      soldCount: (map['soldCount'] as num?)?.toInt() ?? 0,
+      soldTotal: (map['soldTotal'] as num?)?.toInt() ?? 0,
       createdAt: (map['createdAt'] as Timestamp).toDate(),
       updatedAt: (map['updatedAt'] as Timestamp).toDate(),
     );
@@ -121,6 +135,14 @@ class LibraryModel {
   // Public or unlisted: people outside can open it, ask to join, and see
   // its web page
   bool get isOpen => access != LibraryAccess.private;
+
+  // Prices and selling controls show only while the library is open: a
+  // private library has no public page to sell from
+  bool get isSelling => selling && isOpen;
+
+  // The Sold shelf shows while the library sells, and after that while it
+  // still has sales on record
+  bool get hasSoldShelf => isSelling || soldCount > 0;
 
   String get accessLabel => switch (access) {
     LibraryAccess.private => 'Private',

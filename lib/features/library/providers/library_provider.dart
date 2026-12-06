@@ -97,6 +97,25 @@ final libraryBooksProvider = StreamProvider.autoDispose
           .watchBooks(libraryId, limit: limit, publicOnly: !canEdit);
     });
 
+// How many sold books the Sold list has asked for so far
+final soldLimitProvider = StateProvider.autoDispose.family<int, String>(
+  (ref, libraryId) => booksPageSize,
+);
+
+// Books sold out of a library, latest sale first. Editors only, so this
+// waits for the role and gives others an empty list without a query.
+final soldBooksProvider = StreamProvider.autoDispose
+    .family<List<BookModel>, String>((ref, libraryId) {
+      final limit = ref.watch(soldLimitProvider(libraryId));
+      final canEdit = ref.watch(canEditLibraryProvider(libraryId));
+      if (canEdit == null) return const Stream.empty();
+      if (!canEdit) return Stream.value(const []);
+
+      return ref
+          .watch(libraryRepositoryProvider)
+          .watchSoldBooks(libraryId, limit: limit);
+    });
+
 final libraryProvider = StreamProvider.autoDispose
     .family<LibraryModel?, String>(
       (ref, libraryId) =>
@@ -111,8 +130,9 @@ final libraryBookProvider = StreamProvider.autoDispose
           .watchBook(ids.libraryId, ids.bookId),
     );
 
-// Every edition of one book in a library the user owns or edits. Editors
-// see private books too, so there's no visibility filter.
+// Every edition of one book on the shelf of a library the user owns or
+// edits, private ones included. Sold records are left out, so Add another
+// copy never lands on one.
 final ownedEditionsProvider = StreamProvider.autoDispose
     .family<List<BookModel>, ({String libraryId, String readingKey})>(
       (ref, args) => ref

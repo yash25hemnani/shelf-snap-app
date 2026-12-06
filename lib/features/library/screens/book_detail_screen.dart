@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shelf_snap/core/widgets/confirm_dialog.dart';
 import 'package:shelf_snap/core/widgets/language_sheet.dart';
 import 'package:shelf_snap/features/auth/services/auth_service.dart';
 import 'package:shelf_snap/core/theme/app_colors.dart';
 import 'package:shelf_snap/core/utils/date_format.dart';
 import 'package:shelf_snap/core/utils/languages.dart';
+import 'package:shelf_snap/core/utils/rupees.dart';
 import 'package:shelf_snap/core/utils/snackbar.dart';
 import 'package:shelf_snap/core/widgets/section_card.dart';
 import 'package:shelf_snap/core/widgets/text_dialog.dart';
@@ -39,6 +41,7 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
   bool _summaryExpanded = false;
   bool _added = false; // saved from this page, so Add is turned off
   bool _changingCopies = false; // a copy count write is on its way
+  bool _selling = false; // a sale, or putting one back, is on its way
 
   // One copy more or fewer of this library book. The live book shows the
   // new count once the write lands locally.
@@ -252,6 +255,128 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     }
   }
 
+  // An empty field clears the price
+  Future<void> _editPrice(int? current) async {
+    final libraryId = widget.book.libraryId;
+    final bookId = widget.book.id;
+
+    if (libraryId == null || bookId == null) return;
+
+    final text = await showTextDialog(
+      context,
+      title: 'Asking price',
+      message: 'Shown on the public page. Leave it empty for no price.',
+      initial: current?.toString(),
+      hint: 'Price',
+      prefixText: '₹ ',
+      numeric: true,
+    );
+    if (text == null || !mounted) return; // cancelled
+
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(libraryRepositoryProvider)
+          .updatePrice(libraryId, bookId, int.tryParse(text));
+    } catch (e) {
+      debugPrint('updatePrice failed: $e');
+      messenger.showError("Couldn't save, check your connection");
+    }
+  }
+
+  // Asks what the copy went for (optional, starting from the asking price),
+  // then sells it. Undo on the snackbar puts the book back as it was.
+  Future<void> _sellCopy(BookModel book) async {
+    final libraryId = book.libraryId;
+    final bookId = book.id;
+    if (libraryId == null || bookId == null || _selling) return;
+
+    final last = book.noOfCopies == 1;
+    final text = await showTextDialog(
+      context,
+      title: 'Mark a copy as sold',
+      message: last
+          ? 'This is the last copy, so the book leaves the public page.'
+          : null,
+      initial: book.price?.toString(),
+      hint: 'Sold for (optional)',
+      prefixText: '₹ ',
+      numeric: true,
+      action: 'Mark sold',
+    );
+    if (text == null || !mounted) return; // cancelled
+    final soldPrice = int.tryParse(text);
+
+    final repository = ref.read(libraryRepositoryProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _selling = true);
+    try {
+      await repository.sellCopy(libraryId, book, soldPrice: soldPrice);
+      messenger.showUndo(
+        last ? 'Marked as sold' : 'Marked one copy as sold',
+        onUndo: () async {
+          try {
+            await repository.undoSale(
+              libraryId,
+              bookId,
+              soldPrice: soldPrice,
+              soldOut: last,
+              visibility: book.visibility,
+              previousSoldPrice: book.soldPrice,
+              previousSoldAt: book.soldAt,
+            );
+          } catch (e) {
+            debugPrint('undoSale failed: $e');
+            messenger.showError("Couldn't undo, check your connection");
+          }
+        },
+      );
+    } catch (e) {
+      debugPrint('sellCopy failed: $e');
+      messenger.showError("Couldn't mark it sold, check your connection");
+    } finally {
+      if (mounted) setState(() => _selling = false);
+    }
+  }
+
+  // A sold book back on the shelf with one copy, its sale taken off the
+  // library's totals. For a sale made by mistake after the snackbar's gone.
+  Future<void> _putBack(BookModel book) async {
+    final libraryId = book.libraryId;
+    final bookId = book.id;
+    if (libraryId == null || bookId == null || _selling) return;
+
+    final confirmed = await showConfirmDialog(
+      context,
+      icon: Icons.undo_rounded,
+      title: 'Put back on the shelf?',
+      message:
+          'The sale is taken off your totals and the book shows on the '
+          'public page again.',
+      confirmLabel: 'Put back',
+    );
+    if (!confirmed || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _selling = true);
+    try {
+      await ref
+          .read(libraryRepositoryProvider)
+          .undoSale(
+            libraryId,
+            bookId,
+            soldPrice: book.soldPrice,
+            soldOut: true,
+          );
+      messenger.showMessage('Back on the shelf');
+    } catch (e) {
+      debugPrint('putBack failed: $e');
+      messenger.showError("Couldn't put it back, check your connection");
+    } finally {
+      if (mounted) setState(() => _selling = false);
+    }
+  }
+
   // The live book flips the switch once the write lands locally
   Future<void> _setPrivate(bool private) async {
     final libraryId = widget.book.libraryId;
@@ -310,6 +435,8 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
     final canEdit = library?.canEdit(AuthService().currentUser?.uid) ?? false;
     // A saved copy an editor can change, like adding or fixing its ISBN
     final canEditCopy = canEdit && bookId != null;
+    // Selling controls show only while the library sells and is open
+    final selling = library?.isSelling ?? false;
 
     // Books without a title or author have no key, so they can't be tracked
     final readingKey = book.readingKey;
@@ -519,7 +646,26 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (libraryId != null && bookId != null) ...[
+                          // A sold book has no copies or loans, only its sale
+                          if (libraryId != null &&
+                              bookId != null &&
+                              book.isSold) ...[
+                            _InfoRow(label: 'Sold', value: book.soldLine),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                onPressed: _selling
+                                    ? null
+                                    : () => _putBack(book),
+                                icon: const Icon(Icons.undo_rounded),
+                                label: const Text('Put back on the shelf'),
+                                style: TextButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                ),
+                              ),
+                            ),
+                            const Divider(height: 24),
+                          ] else if (libraryId != null && bookId != null) ...[
                             _CopiesRow(
                               copies: book.noOfCopies,
                               lent: book.lentCount,
@@ -528,6 +674,30 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                               onRemove: () => _changeCopies(-1),
                             ),
                             BookLoansSection(libraryId: libraryId, book: book),
+                            // Only copies on the shelf can be sold
+                            if (selling) ...[
+                              _InfoRow(
+                                label: 'Asking price',
+                                value: switch (book.price) {
+                                  null => null,
+                                  final price => rupees(price),
+                                },
+                                placeholder: 'Add',
+                                onTap: () => _editPrice(book.price),
+                              ),
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                onPressed: _selling || book.availableCopies < 1
+                                    ? null
+                                    : () => _sellCopy(book),
+                                icon: const Icon(Icons.sell_outlined),
+                                label: Text(
+                                  book.availableCopies < 1
+                                      ? 'Every copy is lent out'
+                                      : 'Mark a copy as sold',
+                                ),
+                              ),
+                            ],
                             const Divider(height: 24),
                           ],
                           _InfoRow(
@@ -546,18 +716,24 @@ class _BookDetailScreenState extends ConsumerState<BookDetailScreen> {
                             onTap: () =>
                                 _editOriginalLanguage(book.originalLanguage),
                           ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text('Private', style: textTheme.bodyMedium),
-                            subtitle: Text(
-                              'Only editors can see it',
-                              style: textTheme.bodySmall?.copyWith(
-                                color: AppColors.textSecondary,
+                          // Sold books are already hidden; flipping this
+                          // would put a book with no copies back on show
+                          if (!book.isSold)
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                'Private',
+                                style: textTheme.bodyMedium,
                               ),
+                              subtitle: Text(
+                                'Only editors can see it',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                              value: book.isPrivate,
+                              onChanged: _setPrivate,
                             ),
-                            value: book.isPrivate,
-                            onChanged: _setPrivate,
-                          ),
                         ],
                       ),
                     ),

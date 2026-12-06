@@ -164,6 +164,17 @@ service cloud.firestore {
         return location == null || (location is string && location.size() <= 300);
       }
 
+      // Selling books: an on/off switch the owner sets. soldCount and
+      // soldTotal (whole rupees) are running totals of sales, so the Sold
+      // list's header costs no reads.
+      function sellingOk() {
+        return request.resource.data.get('selling', false) is bool
+          && request.resource.data.get('soldCount', 0) is int
+          && request.resource.data.get('soldCount', 0) >= 0
+          && request.resource.data.get('soldTotal', 0) is int
+          && request.resource.data.get('soldTotal', 0) >= 0;
+      }
+
       // resource == null: a deleted library reads as missing instead of failing.
       // Member check first: old libraries have no access field. An unlisted
       // library opens by id (found through its handle) but is never listed;
@@ -181,9 +192,12 @@ service cloud.firestore {
         && request.resource.data.editors == [uid()]
         && request.resource.data.bookCount == 0
         && request.resource.data.uniqueCount == 0
+        && request.resource.data.get('soldCount', 0) == 0
+        && request.resource.data.get('soldTotal', 0) == 0
         && request.resource.data.get('access', 'private') in ['private', 'unlisted', 'public']
         && !('adminLocked' in request.resource.data)
         && locationOk()
+        && sellingOk()
         && handleOk();
 
       allow update: if signedIn() && (
@@ -195,6 +209,7 @@ service cloud.firestore {
           && request.resource.data.get('access', 'private') in ['private', 'unlisted', 'public']
           && lockKept()
           && locationOk()
+          && sellingOk()
           && handleOk())
 
         // Owner handing the library to another member, who becomes an
@@ -211,9 +226,10 @@ service cloud.firestore {
               || getAfter(handlePath(resource.data.handle)).data.ownerId
                    == request.resource.data.ownerId))
 
-        // Editors: only the counts, when adding or removing books
+        // Editors: only the counts, when adding, removing or selling books
         || (isEditorOf(resource.data)
-          && changed().hasOnly(['bookCount', 'uniqueCount', 'updatedAt']))
+          && changed().hasOnly(['bookCount', 'uniqueCount', 'soldCount', 'soldTotal', 'updatedAt'])
+          && sellingOk())
 
         // A member leaving (removes only themselves)
         || (uid() != resource.data.ownerId
@@ -234,9 +250,15 @@ service cloud.firestore {
       allow delete: if signedIn() && uid() == resource.data.ownerId;
 
       match /books/{bookId} {
+        // Whole rupees, or no price
+        function priceOk(key) {
+          let price = request.resource.data.get(key, null);
+          return price == null || (price is int && price >= 0 && price <= 1000000);
+        }
+
         // Viewers, and anyone looking at a public library, only see public
         // books, so their queries must filter on visibility. Every book has
-        // the field (seed_visibility.js).
+        // the field (seed_visibility.js). Sold books are for editors only.
         allow read: if signedIn() && (
           isEditorOf(libraryData(libId))
           || (isMemberOf(libraryData(libId))
@@ -246,12 +268,23 @@ service cloud.firestore {
 
         // Copies on loan can never be more than the copies owned. Genres
         // are our fixed tags, at most 2 (the API picks them after a save).
+        // A book keeps at least one copy until its last one is sold; then
+        // it has none and is 'sold'. price is the asking price shown on the
+        // public page, soldPrice what the last copy went for.
         allow create, update: if signedIn()
           && isEditorOf(libraryData(libId))
-          && request.resource.data.get('visibility', 'public') in ['public', 'private']
+          && request.resource.data.get('visibility', 'public') in ['public', 'private', 'sold']
+          && request.resource.data.get('noOfCopies', 1) is int
+          && (request.resource.data.get('noOfCopies', 1) >= 1
+              || (request.resource.data.get('noOfCopies', 1) == 0
+                  && request.resource.data.get('visibility', 'public') == 'sold'))
           && request.resource.data.get('lentCount', 0) >= 0
           && request.resource.data.get('lentCount', 0)
                <= request.resource.data.get('noOfCopies', 1)
+          && priceOk('price')
+          && priceOk('soldPrice')
+          && (request.resource.data.get('soldAt', null) == null
+              || request.resource.data.get('soldAt', null) is timestamp)
           && request.resource.data.get('genres', []) is list
           && request.resource.data.get('genres', []).size() <= 2;
 

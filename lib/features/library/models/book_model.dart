@@ -1,12 +1,17 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:diacritic/diacritic.dart';
+import 'package:shelf_snap/core/utils/date_format.dart';
+import 'package:shelf_snap/core/utils/rupees.dart';
 import 'package:shelf_snap/features/library/models/genre.dart';
 
 /// Which provider the book details came from; manual = typed in by hand.
 enum BookSource { google, openlibrary, manual }
 
 /// Who can see a book in a library. Private books are only for editors.
-enum BookVisibility { public, private }
+/// Sold books are too: a selling library's last copy has gone, and the
+/// book stays only as a record of the sale. Public queries filter on
+/// public, so a sold book leaves every public view on its own.
+enum BookVisibility { public, private, sold }
 
 /// One edition of a book. Mirrors the backend's `BookDetails`, plus the
 /// fields that only exist once the book is saved (id, libraryId, addedAt,
@@ -46,6 +51,12 @@ class BookModel {
   final String? originalLanguage; // Set by the user, null = not set
   final BookVisibility visibility;
 
+  // Selling, in whole rupees. price is the asking price, shown on the
+  // public page; soldPrice and soldAt record the latest copy sold.
+  final int? price;
+  final int? soldPrice;
+  final DateTime? soldAt;
+
   /// Placeholder when the provider sends no title.
   static const unknownTitle = 'Unknown Title';
 
@@ -77,6 +88,9 @@ class BookModel {
     this.acquisition,
     this.originalLanguage,
     this.visibility = BookVisibility.public,
+    this.price,
+    this.soldPrice,
+    this.soldAt,
   });
 
   /// One book from /search-books, /isbn-search or /identify-books.
@@ -111,6 +125,9 @@ class BookModel {
         visibility:
             BookVisibility.values.asNameMap()[map['visibility']] ??
             BookVisibility.public,
+        price: (map['price'] as num?)?.toInt(),
+        soldPrice: (map['soldPrice'] as num?)?.toInt(),
+        soldAt: (map['soldAt'] as Timestamp?)?.toDate(),
       );
 
   Map<String, dynamic> toMap() => {
@@ -134,6 +151,9 @@ class BookModel {
     'acquisition': acquisition,
     'originalLanguage': originalLanguage,
     'visibility': visibility.name,
+    'price': price,
+    'soldPrice': soldPrice,
+    'soldAt': soldAt == null ? null : Timestamp.fromDate(soldAt!),
     'searchTokens': searchTokens,
     // Same book in any edition; lets the search page find it in libraries
     'readingKey': readingKey,
@@ -150,6 +170,9 @@ class BookModel {
     String? acquisition,
     String? originalLanguage,
     BookVisibility? visibility,
+    int? price,
+    int? soldPrice,
+    DateTime? soldAt,
   }) => BookModel(
     id: id ?? this.id,
     libraryId: libraryId ?? this.libraryId,
@@ -174,12 +197,27 @@ class BookModel {
     acquisition: acquisition ?? this.acquisition,
     originalLanguage: originalLanguage ?? this.originalLanguage,
     visibility: visibility ?? this.visibility,
+    price: price ?? this.price,
+    soldPrice: soldPrice ?? this.soldPrice,
+    soldAt: soldAt ?? this.soldAt,
   );
 
   bool get isPrivate => visibility == BookVisibility.private;
 
+  bool get isSold => visibility == BookVisibility.sold;
+
   /// Copies on the shelf right now.
   int get availableCopies => noOfCopies - lentCount;
+
+  /// "₹350, 6 Dec" for the last sale, either part alone when the other is
+  /// missing; null when there's neither.
+  String? get soldLine {
+    final parts = [
+      if (soldPrice case final price?) rupees(price),
+      if (soldAt case final at?) dayMonth(at),
+    ];
+    return parts.isEmpty ? null : parts.join(', ');
+  }
 
   /// "A, B" for display; null when there are no authors.
   String? get authorLine => authors.isEmpty ? null : authors.join(', ');

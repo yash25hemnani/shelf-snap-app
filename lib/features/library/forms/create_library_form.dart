@@ -42,6 +42,10 @@ class _CreateLibraryFormState extends ConsumerState<CreateLibraryForm> {
 
   late LibraryAccess _access;
 
+  // Kept when the library goes private, like the handle; the model only
+  // treats it as selling while it's open
+  bool _selling = false;
+
   bool get _isEditing => widget.library != null;
 
   bool get _isLocked => widget.library?.adminLocked ?? false;
@@ -59,6 +63,7 @@ class _CreateLibraryFormState extends ConsumerState<CreateLibraryForm> {
       _banner = library.banner;
       _handleController.text = library.handle ?? '';
       _handleEdited = library.handle != null;
+      _selling = library.selling;
     }
   }
 
@@ -145,6 +150,7 @@ class _CreateLibraryFormState extends ConsumerState<CreateLibraryForm> {
       banner: _banner,
       access: _access,
       handle: handle,
+      selling: _selling,
       createdAt: now,
       updatedAt: now,
     );
@@ -178,6 +184,7 @@ class _CreateLibraryFormState extends ConsumerState<CreateLibraryForm> {
             banner: _banner,
             access: _access,
             handle: handle,
+            selling: _selling,
             createdAt: widget.library!.createdAt,
             updatedAt: DateTime.now(),
           ),
@@ -394,6 +401,25 @@ class _CreateLibraryFormState extends ConsumerState<CreateLibraryForm> {
                         errorText: _handleError,
                       ),
                       validator: _validateHandle,
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Selling books',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      subtitle: Text(
+                        _selling && _isEditing && widget.library!.soldCount > 0
+                            ? 'Turning it off hides prices; your sales are kept'
+                            : 'Books can have a price, and sold ones leave the '
+                                  'public page',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      value: _selling,
+                      onChanged: (value) => setState(() => _selling = value),
                     ),
                   ],
                 ],

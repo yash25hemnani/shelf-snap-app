@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shelf_snap/core/theme/app_colors.dart';
+import 'package:shelf_snap/core/utils/rupees.dart';
 import 'package:shelf_snap/core/utils/snackbar.dart';
 import 'package:shelf_snap/core/widgets/confirm_dialog.dart';
 import 'package:shelf_snap/features/lending/models/loan_model.dart';
@@ -12,10 +13,15 @@ import 'package:shelf_snap/features/library/models/book_model.dart';
 import 'package:shelf_snap/features/library/providers/library_provider.dart';
 import 'package:shelf_snap/features/library/screens/book_detail_screen.dart';
 import 'package:shelf_snap/features/library/widgets/book_card.dart';
+import 'package:shelf_snap/features/library/widgets/sold_book_tile.dart';
+
+// What the editor's chips put below the search box
+enum _Shelf { all, lent, sold }
 
 // Search box over a library's books, then either the search results or
 // the newest books with paging. Editors can also switch to the copies out
-// on loan, and long-press books to hide, show or remove several at once.
+// on loan or, in a selling library, the books sold, and long-press books
+// to hide, show or remove several at once.
 class BooksTab extends ConsumerStatefulWidget {
   final String libraryId;
   // False for members who only view and for visitors; changes the empty
@@ -32,8 +38,8 @@ class _BooksTabState extends ConsumerState<BooksTab> {
   final _searchController = TextEditingController();
   Timer? _debounce;
 
-  // Editors only: showing the loans list instead of the books
-  bool _lentOnly = false;
+  // Editors only: the loans or sold list in place of the books
+  _Shelf _shelf = _Shelf.all;
   // Books picked in select mode, by id; empty means not selecting
   final Map<String, BookModel> _selected = {};
   bool _busy = false; // a bulk action is in flight
@@ -147,7 +153,16 @@ class _BooksTabState extends ConsumerState<BooksTab> {
     final query = ref.watch(bookSearchQueryProvider(widget.libraryId));
     // A single letter isn't searchable, so the full list stays
     final searching = BookModel.sanitizeWords(query).isNotEmpty;
-    final lentOnly = widget.canAdd && _lentOnly;
+    final shelf = widget.canAdd ? _shelf : _Shelf.all;
+
+    // Selling turned off with no sales takes the Sold chip away; don't leave
+    // the page on a shelf that has no chip to leave it by
+    ref.listen(libraryProvider(widget.libraryId), (_, next) {
+      final hasSold = next.valueOrNull?.hasSoldShelf ?? false;
+      if (_shelf == _Shelf.sold && !hasSold) {
+        setState(() => _shelf = _Shelf.all);
+      }
+    });
 
     // Back leaves select mode before it leaves the page
     return PopScope(
@@ -165,11 +180,11 @@ class _BooksTabState extends ConsumerState<BooksTab> {
           ),
           if (widget.canAdd && !_selecting) _buildFilters(),
           Expanded(
-            child: lentOnly
-                ? _buildLentOut()
-                : searching
-                ? _buildResults()
-                : _buildAllBooks(),
+            child: switch (shelf) {
+              _Shelf.lent => _buildLentOut(),
+              _Shelf.sold => _buildSold(),
+              _Shelf.all => searching ? _buildResults() : _buildAllBooks(),
+            },
           ),
         ],
       ),
@@ -180,7 +195,7 @@ class _BooksTabState extends ConsumerState<BooksTab> {
     return TextField(
       controller: _searchController,
       onChanged: _onChanged,
-      enabled: !_lentOnly,
+      enabled: _shelf == _Shelf.all,
       autocorrect: false,
       textInputAction: TextInputAction.search,
       decoration: InputDecoration(
@@ -249,24 +264,97 @@ class _BooksTabState extends ConsumerState<BooksTab> {
   }
 
   Widget _buildFilters() {
+    final library = ref.watch(libraryProvider(widget.libraryId)).valueOrNull;
+    final showSold = library?.hasSoldShelf ?? false;
+
+    Widget chip(String label, _Shelf shelf) => ChoiceChip(
+      label: Text(label),
+      selected: _shelf == shelf,
+      onSelected: (_) => setState(() => _shelf = shelf),
+    );
+
     return Container(
       color: AppColors.background,
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Row(
         children: [
-          ChoiceChip(
-            label: const Text('All books'),
-            selected: !_lentOnly,
-            onSelected: (_) => setState(() => _lentOnly = false),
-          ),
+          chip('All books', _Shelf.all),
           const SizedBox(width: 8),
-          ChoiceChip(
-            label: const Text('Lent out'),
-            selected: _lentOnly,
-            onSelected: (_) => setState(() => _lentOnly = true),
-          ),
+          chip('Lent out', _Shelf.lent),
+          if (showSold) ...[
+            const SizedBox(width: 8),
+            chip('Sold', _Shelf.sold),
+          ],
         ],
       ),
+    );
+  }
+
+  // Books with no copies left, newest sale first, under a line with the
+  // library's totals. The totals also count copies sold from books still
+  // on the shelf, which aren't in the list.
+  Widget _buildSold() {
+    final soldAsync = ref.watch(soldBooksProvider(widget.libraryId));
+    final library = ref.watch(libraryProvider(widget.libraryId)).valueOrNull;
+    final count = library?.soldCount ?? 0;
+    final total = library?.soldTotal ?? 0;
+    final textTheme = Theme.of(context).textTheme;
+
+    final summary = count == 0
+        ? null
+        : [
+            count == 1 ? '1 copy sold' : '$count copies sold',
+            if (total > 0) '${rupees(total)} in all',
+          ].join(', ');
+
+    return soldAsync.when(
+      skipLoadingOnReload: true,
+      data: (books) {
+        final limit = ref.read(soldLimitProvider(widget.libraryId));
+        final hasMore = books.length >= limit;
+
+        return NotificationListener<ScrollNotification>(
+          onNotification: (n) {
+            if (n.metrics.extentAfter < 400 &&
+                hasMore &&
+                !soldAsync.isLoading) {
+              ref.read(soldLimitProvider(widget.libraryId).notifier).state +=
+                  booksPageSize;
+            }
+            return false;
+          },
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            children: [
+              if (summary != null) ...[
+                Text(
+                  summary,
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (books.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 48),
+                  child: Text(
+                    'Books show here once their last copy is sold',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              for (final book in books) ...[
+                SoldBookTile(book: book, onTap: () => _open(book)),
+                const SizedBox(height: 12),
+              ],
+              if (soldAsync.isLoading)
+                const Center(child: CircularProgressIndicator()),
+            ],
+          ),
+        );
+      },
+      error: (err, stack) => Center(child: Text('Error: $err')),
+      loading: () => const Center(child: CircularProgressIndicator()),
     );
   }
 

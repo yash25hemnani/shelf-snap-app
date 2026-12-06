@@ -77,6 +77,7 @@ class LibraryRepository {
         'banner': library.banner,
         'access': library.access.name,
         'handle': library.handle,
+        'selling': library.selling,
         'updatedAt': Timestamp.now(),
       });
 
@@ -188,7 +189,9 @@ class LibraryRepository {
   // Find the doc for the same book, in any edition, in a library, or null if
   // there isn't one. Books with no reading key (unknown title or no author)
   // fall back to the ISBN, then to the exact title, since a book typed in
-  // without an author has nothing else to match on.
+  // without an author has nothing else to match on. Sold records don't
+  // count: a sold book bought again starts a new doc, and the sale stays in
+  // the Sold list.
   Future<DocumentReference<Map<String, dynamic>>?> findBookInLibrary(
     String libraryId,
     BookModel book,
@@ -208,9 +211,15 @@ class LibraryRepository {
         : isbn != null
         ? books.where('isbn', isEqualTo: isbn)
         : books.where('title', isEqualTo: book.title);
-    final existingBook = await query.limit(1).get();
+    // A few, since sold records of the same book can come first
+    final matches = await query.limit(10).get();
 
-    return existingBook.docs.isEmpty ? null : existingBook.docs.first.reference;
+    for (final doc in matches.docs) {
+      if (doc.data()['visibility'] != BookVisibility.sold.name) {
+        return doc.reference;
+      }
+    }
+    return null;
   }
 
   // Adds books to a library. A book already there, or repeated in this list,
@@ -296,15 +305,86 @@ class LibraryRepository {
     return batch.commit();
   }
 
-  // Which of [keys] this library has, in any edition. At most 30 keys,
-  // Firestore's limit for whereIn.
+  // Sells one copy from the shelf; copies out on loan can't be sold. The
+  // last copy keeps the doc as a 'sold' record with no copies, so it drops
+  // out of the counts and every public view.
+  Future<void> sellCopy(
+    String libraryId,
+    BookModel book, {
+    int? soldPrice,
+  }) async {
+    if (book.availableCopies < 1) {
+      throw Exception('Every copy is out on loan');
+    }
+    final libraryRef = _db.collection('libraries').doc(libraryId);
+    final last = book.noOfCopies == 1;
+    final now = Timestamp.now();
+    final batch = _db.batch()
+      ..update(libraryRef.collection('books').doc(book.id), {
+        'noOfCopies': last ? 0 : FieldValue.increment(-1),
+        if (last) 'visibility': BookVisibility.sold.name,
+        'soldPrice': soldPrice,
+        'soldAt': now,
+      })
+      ..update(libraryRef, {
+        'bookCount': FieldValue.increment(-1),
+        if (last) 'uniqueCount': FieldValue.increment(-1),
+        'soldCount': FieldValue.increment(1),
+        'soldTotal': FieldValue.increment(soldPrice ?? 0),
+        'updatedAt': now,
+      });
+    await batch.commit();
+  }
+
+  // Takes back one sale: the copy returns to the shelf and the library's
+  // totals drop by it. [soldOut] says the sale took the last copy. The
+  // snackbar's Undo passes what the book was before; a sold book put back
+  // later goes public with no sale on it.
+  Future<void> undoSale(
+    String libraryId,
+    String bookId, {
+    required int? soldPrice,
+    required bool soldOut,
+    BookVisibility visibility = BookVisibility.public,
+    int? previousSoldPrice,
+    DateTime? previousSoldAt,
+  }) {
+    final libraryRef = _db.collection('libraries').doc(libraryId);
+    final batch = _db.batch()
+      ..update(libraryRef.collection('books').doc(bookId), {
+        'noOfCopies': FieldValue.increment(1),
+        'visibility': visibility.name,
+        'soldPrice': previousSoldPrice,
+        'soldAt': previousSoldAt == null
+            ? null
+            : Timestamp.fromDate(previousSoldAt),
+      })
+      ..update(libraryRef, {
+        'bookCount': FieldValue.increment(1),
+        if (soldOut) 'uniqueCount': FieldValue.increment(1),
+        'soldCount': FieldValue.increment(-1),
+        'soldTotal': FieldValue.increment(-(soldPrice ?? 0)),
+        'updatedAt': Timestamp.now(),
+      });
+    return batch.commit();
+  }
+
+  // Which of [keys] this library has on the shelf, in any edition. At most
+  // 30 keys, Firestore's limit for whereIn. Sold records are dropped here,
+  // not in the query, since a second whereIn would go past that limit.
   Future<Set<String>> ownedKeys(String libraryId, List<String> keys) async {
     if (keys.isEmpty) return {};
-    final snap = await _books(
-      libraryId,
-      false,
-    ).where('readingKey', whereIn: keys).get();
-    return {for (final d in snap.docs) d.data()['readingKey'] as String};
+    final snap = await _db
+        .collection('libraries')
+        .doc(libraryId)
+        .collection('books')
+        .where('readingKey', whereIn: keys)
+        .get();
+    return {
+      for (final d in snap.docs)
+        if (d.data()['visibility'] != BookVisibility.sold.name)
+          d.data()['readingKey'] as String,
+    };
   }
 
   // What to tell the user after a save, e.g. "Saved 3 books, 1 as an
@@ -325,9 +405,10 @@ class LibraryRepository {
     return 'Saved ${books(added + copies)}, $extra';
   }
 
-  // The library's books, only public ones for viewers. The rules turn away
-  // a viewer's query that could return a private book, so the filter is
-  // needed, not just tidy.
+  // The library's books on the shelf: only public ones for viewers, public
+  // and private for editors. The rules turn away a viewer's query that
+  // could return a private book, so that filter is needed, not just tidy.
+  // Sold books are left out for everyone; they have their own list.
   Query<Map<String, dynamic>> _books(String libraryId, bool publicOnly) {
     final books = _db
         .collection('libraries')
@@ -335,7 +416,36 @@ class LibraryRepository {
         .collection('books');
     return publicOnly
         ? books.where('visibility', isEqualTo: BookVisibility.public.name)
-        : books;
+        : books.where(
+            'visibility',
+            whereIn: [BookVisibility.public.name, BookVisibility.private.name],
+          );
+  }
+
+  // Books whose last copy was sold, most recent sale first. Editors only;
+  // the rules keep sold books from viewers.
+  Stream<List<BookModel>> watchSoldBooks(
+    String libraryId, {
+    required int limit,
+  }) {
+    return _db
+        .collection('libraries')
+        .doc(libraryId)
+        .collection('books')
+        .where('visibility', isEqualTo: BookVisibility.sold.name)
+        .orderBy('soldAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map(
+          (s) => s.docs
+              .map(
+                (d) => BookModel.fromMap(
+                  d.id,
+                  d.data(),
+                ).copyWith(libraryId: libraryId),
+              )
+              .toList(),
+        );
   }
 
   // Watch books in a library. Each book remembers this library, so it can
@@ -421,6 +531,10 @@ class LibraryRepository {
     if (!snap.exists) return;
 
     final copies = (snap.data()?['noOfCopies'] as num?)?.toInt() ?? 1;
+
+    // A sold book already left the counts when its last copy went; the
+    // library's sales totals keep it
+    if (copies == 0) return bookRef.delete();
 
     final batch = _db.batch();
 
@@ -551,6 +665,17 @@ class LibraryRepository {
     });
   }
 
+  // The asking price in whole rupees; null clears it
+  Future<void> updatePrice(String libraryId, String bookId, int? price) {
+    final bookRef = _db
+        .collection('libraries')
+        .doc(libraryId)
+        .collection('books')
+        .doc(bookId);
+
+    return bookRef.update({'price': price});
+  }
+
   Future<void> updateOriginalLanguage(
     String libraryId,
     String bookId,
@@ -658,7 +783,10 @@ class LibraryRepository {
         'bookCount': FieldValue.increment(
           -chunk.fold(0, (total, b) => total + b.noOfCopies),
         ),
-        'uniqueCount': FieldValue.increment(-chunk.length),
+        // Sold books have no copies and already left uniqueCount
+        'uniqueCount': FieldValue.increment(
+          -chunk.where((b) => !b.isSold).length,
+        ),
         'updatedAt': Timestamp.now(),
       });
       await batch.commit();

@@ -1,14 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shelf_snap/core/theme/app_colors.dart';
 
 // Asks for one line of text; null when cancelled. The text comes back
 // trimmed, so an empty string means the user cleared the field.
 // [suggestions] are chips that fill the field with a starting text.
+// [numeric] takes digits only, at most 6, for whole-rupee prices.
 Future<String?> showTextDialog(
   BuildContext context, {
   required String title,
   String? initial,
   String? hint,
+  String? message,
+  String? prefixText,
+  bool numeric = false,
+  String action = 'Save',
   List<String> suggestions = const [],
 }) {
   return showDialog<String>(
@@ -17,6 +23,10 @@ Future<String?> showTextDialog(
       title: title,
       initial: initial,
       hint: hint,
+      message: message,
+      prefixText: prefixText,
+      numeric: numeric,
+      action: action,
       suggestions: suggestions,
     ),
   );
@@ -26,12 +36,20 @@ class _TextDialog extends StatefulWidget {
   final String title;
   final String? initial;
   final String? hint;
+  final String? message;
+  final String? prefixText;
+  final bool numeric;
+  final String action;
   final List<String> suggestions;
 
   const _TextDialog({
     required this.title,
     this.initial,
     this.hint,
+    this.message,
+    this.prefixText,
+    required this.numeric,
+    required this.action,
     required this.suggestions,
   });
 
@@ -72,6 +90,15 @@ class _TextDialogState extends State<_TextDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(widget.title, style: textTheme.titleLarge),
+            if (widget.message case final message?) ...[
+              const SizedBox(height: 8),
+              Text(
+                message,
+                style: textTheme.bodyMedium?.copyWith(
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             if (widget.suggestions.isNotEmpty) ...[
               Wrap(
@@ -90,9 +117,21 @@ class _TextDialogState extends State<_TextDialog> {
             TextField(
               controller: _controller,
               autofocus: true,
-              textCapitalization: TextCapitalization.sentences,
+              textCapitalization: widget.numeric
+                  ? TextCapitalization.none
+                  : TextCapitalization.sentences,
+              keyboardType: widget.numeric ? TextInputType.number : null,
+              inputFormatters: widget.numeric
+                  ? [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ]
+                  : null,
               textInputAction: TextInputAction.done,
-              decoration: InputDecoration(hintText: widget.hint),
+              decoration: InputDecoration(
+                hintText: widget.hint,
+                prefixText: widget.prefixText,
+              ),
               onSubmitted: (_) => _submit(),
             ),
             const SizedBox(height: 24),
@@ -117,7 +156,7 @@ class _TextDialogState extends State<_TextDialog> {
                     style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
                     ),
-                    child: const Text('Save'),
+                    child: Text(widget.action),
                   ),
                 ),
               ],
