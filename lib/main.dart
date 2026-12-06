@@ -3,6 +3,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shelf_snap/core/theme/app_colors.dart';
 import 'package:shelf_snap/core/theme/app_theme.dart';
 import 'package:shelf_snap/firebase_options.dart';
 import 'package:shelf_snap/features/auth/screens/auth_gate.dart';
@@ -35,6 +36,19 @@ class MyApp extends StatelessWidget {
       theme: AppTheme.light,
       home: const AuthGate(),
       debugShowCheckedModeBanner: false,
+      // Android 15 draws apps behind the system's back/home/recents buttons.
+      // Every page, sheet and the navbar sits above them instead, on a strip
+      // in the app's background. The keyboard still slides over it, and
+      // SafeAreas further down see no bottom inset, so nothing pads twice.
+      builder: (context, child) => ColoredBox(
+        color: AppColors.background,
+        child: SafeArea(
+          top: false,
+          left: false,
+          right: false,
+          child: child!,
+        ),
+      ),
     );
   }
 }
