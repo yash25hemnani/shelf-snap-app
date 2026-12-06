@@ -6,6 +6,7 @@ import 'package:shelf_snap/core/theme/app_colors.dart';
 import 'package:shelf_snap/core/utils/date_format.dart';
 import 'package:shelf_snap/core/utils/snackbar.dart';
 import 'package:shelf_snap/core/widgets/clay_avatar.dart';
+import 'package:shelf_snap/features/announcement/widgets/announcement_card.dart';
 import 'package:shelf_snap/features/auth/services/auth_service.dart';
 import 'package:shelf_snap/features/friends/models/feed_item.dart';
 import 'package:shelf_snap/features/friends/providers/feed_provider.dart';
@@ -158,6 +159,8 @@ class HomeScreen extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      // Shows only while the admin panel has one switched on
+                      const AnnouncementCard(),
                       // Shows only when GitHub has a newer APK
                       const UpdateCard(),
                       _StatsCard(

@@ -398,6 +398,14 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ---------- App config ----------
+    // config/app: the announcement banner on Home. The admin panel writes
+    // it (the admin SDK skips rules); the app only reads it.
+    match /config/{docId} {
+      allow read: if signedIn() && docId == 'app';
+      allow write: if false;
+    }
+
     // ---------- Invites ----------
     match /invites/{inviteId} {
       allow read: if signedIn()
